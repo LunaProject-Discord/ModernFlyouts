@@ -50,8 +50,15 @@ namespace ModernFlyouts.WinUI
         private long _lastShellTriggerTick;
         private Guid? _lastVirtualDesktopId;
 
+        /// <summary>Command line Windows Error Reporting uses when it restarts the app after a crash.</summary>
+        private const string RestartedAfterCrashArg = "--restarted";
+        private const int RESTART_NO_REBOOT = 8;
+
         [DllImport("user32.dll")]
         private static extern short GetKeyState(int virtualKey);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterApplicationRestart(string commandLine, int flags);
 
         public App()
         {
@@ -59,6 +66,7 @@ namespace ModernFlyouts.WinUI
             Localization.Apply();
             InitializeComponent();
             UnhandledException += (_, e) => Log($"Unhandled: {e.Exception}");
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"Fatal: {e.ExceptionObject}");
         }
 
         private static AppSettings S => AppSettings.Instance;
@@ -74,7 +82,16 @@ namespace ModernFlyouts.WinUI
                 return;
             }
 
-            Log("launch");
+            bool restartedAfterCrash = Array.IndexOf(Environment.GetCommandLineArgs(), RestartedAfterCrashArg) > 0;
+            Log(restartedAfterCrash ? "launch (restarted after a crash)" : "launch");
+
+            // If the process crashes after running for at least 60 s, Windows Error Reporting
+            // starts it again, so the flyouts don't silently disappear until the next sign-in.
+            int restartHr = RegisterApplicationRestart(RestartedAfterCrashArg, RESTART_NO_REBOOT);
+            if (restartHr != 0)
+            {
+                Log($"restart registration failed: 0x{restartHr:X8}");
+            }
 
             // Core marshals media/brightness updates to the UI thread through this.
             UiDispatcher.Initialize(SynchronizationContext.Current
@@ -179,6 +196,16 @@ namespace ModernFlyouts.WinUI
             {
                 ShowSettings();
                 _settingsWindow!.SelectPage(Environment.GetCommandLineArgs()[pageArg + 1]);
+            }
+
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-crash") > 0)
+            {
+                // Crashes after 65 s (Windows only restarts apps that ran for 60 s or more).
+                new Thread(() =>
+                {
+                    Thread.Sleep(TimeSpan.FromSeconds(65));
+                    throw new InvalidOperationException("--demo-crash");
+                }) { IsBackground = true }.Start();
             }
 
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-desktop") > 0)
@@ -529,7 +556,7 @@ namespace ModernFlyouts.WinUI
         {
             try
             {
-                File.AppendAllText(LogPath, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+                File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
             }
             catch
             {
