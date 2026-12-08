@@ -35,6 +35,12 @@ namespace ModernFlyouts.Core.AppInformation
         {
             try
             {
+                // Info served from the icon cache leaves sourceApp unset: look the app up now.
+                if (sourceApp == null && Data.DataType == SourceAppInfoDataType.FromAppUserModelId)
+                {
+                    sourceApp = FindAppListEntry(Data.AppUserModelId, out _, out _);
+                }
+
                 if (sourceApp != null && Data.DataType == SourceAppInfoDataType.FromAppUserModelId)
                 {
                     _ = sourceApp?.LaunchAsync();
@@ -85,35 +91,10 @@ namespace ModernFlyouts.Core.AppInformation
                 return;
             }
 
-            try
+            await Task.Run(() =>
             {
-                var pm = new PackageManager();
-                var packages = pm.FindPackagesForUser(string.Empty);
-
-                async Task<AppListEntry> GetAppListEntry()
-                {
-                    foreach (var package in packages)
-                    {
-                        var result = await package.GetAppListEntriesAsync();
-                        for (int i = 0; i < result.Count; i++)
-                        {
-                            var app = result[i];
-
-                            if (app.AppUserModelId == appUserModelId)
-                            {
-                                path = package.InstalledLocation.Path;
-                                currentAppIndex = i;
-                                return app;
-                            }
-                        }
-                    }
-
-                    return null;
-                }
-
-                sourceApp = await GetAppListEntry();
-            }
-            catch { }
+                sourceApp = FindAppListEntry(appUserModelId, out path, out currentAppIndex);
+            });
 
             if (sourceApp == null)
             {
@@ -145,10 +126,49 @@ namespace ModernFlyouts.Core.AppInformation
                     memoryStream.Seek(0, SeekOrigin.Begin);
 
                     LogoStream = memoryStream;
+                    playerIconCache.Store(appUserModelId, DisplayName, LogoStream);
                 }
             });
 
             InfoFetched?.Invoke(this, null);
+        }
+
+        /// <summary>
+        /// Finds the app list entry of a packaged app ("PackageFamilyName!AppId") by looking only at
+        /// that package family. Enumerating every installed package instead created thousands of
+        /// WinRT objects per lookup, all left for the finalizer thread to release.
+        /// </summary>
+        private static AppListEntry FindAppListEntry(string appUserModelId, out string installedPath, out int appIndex)
+        {
+            installedPath = string.Empty;
+            appIndex = 0;
+
+            int separator = appUserModelId?.IndexOf('!') ?? -1;
+            if (separator <= 0)
+            {
+                return null; // not a packaged app's AUMID
+            }
+
+            try
+            {
+                string packageFamilyName = appUserModelId[..separator];
+                foreach (var package in new PackageManager().FindPackagesForUser(string.Empty, packageFamilyName))
+                {
+                    var entries = package.GetAppListEntries();
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        if (string.Equals(entries[i].AppUserModelId, appUserModelId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            installedPath = package.InstalledLocation.Path;
+                            appIndex = i;
+                            return entries[i];
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return null;
         }
 
         private async Task FetchUnpackagedFallbackInfosAsync(string appUserModelId)
