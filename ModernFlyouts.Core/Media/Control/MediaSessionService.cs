@@ -25,6 +25,8 @@ namespace ModernFlyouts.Core.Media.Control
         private readonly Dictionary<string, CancellationTokenSource> refreshDebounceTokens = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, ArtworkRefreshState> artworkStates = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> pendingMetadataRefreshes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, RefreshParts> pendingRefreshParts = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, bool> playbackPositionEnabled = new(StringComparer.OrdinalIgnoreCase);
         private readonly Func<MediaSessionSelectionOptions> getSelectionOptions;
         private readonly ArtworkCache artworkCache;
         private readonly MediaStateStore stateStore = new();
@@ -124,6 +126,7 @@ namespace ModernFlyouts.Core.Media.Control
                         sessionsById.Remove(pair.Key);
                         sessionIds.Remove(pair.Value);
                         stateStore.RemoveSession(pair.Key);
+                        playbackPositionEnabled.Remove(pair.Key);
                         MediaDiagnostics.Info($"Session removed: {pair.Key}");
                     }
                 }
@@ -261,15 +264,18 @@ namespace ModernFlyouts.Core.Media.Control
 
         private void Session_PlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
         {
-            ScheduleSessionRefresh(sender, "playback changed");
+            ScheduleSessionRefresh(sender, "playback changed", RefreshParts.Playback);
         }
 
         private void Session_TimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
         {
-            ScheduleSessionRefresh(sender, "timeline changed");
+            ScheduleSessionRefresh(sender, "timeline changed", RefreshParts.Timeline);
         }
 
-        private void ScheduleSessionRefresh(GlobalSystemMediaTransportControlsSession session, string reason)
+        private void ScheduleSessionRefresh(
+            GlobalSystemMediaTransportControlsSession session,
+            string reason,
+            RefreshParts parts = RefreshParts.Full)
         {
             string stableSessionId;
 
@@ -278,14 +284,15 @@ namespace ModernFlyouts.Core.Media.Control
                 stableSessionId = GetOrCreateStableSessionIdLocked(session);
             }
 
-            ScheduleSessionRefresh(stableSessionId, session, reason, TimeSpan.FromMilliseconds(125));
+            ScheduleSessionRefresh(stableSessionId, session, reason, TimeSpan.FromMilliseconds(125), parts);
         }
 
         private void ScheduleSessionRefresh(
             string stableSessionId,
             GlobalSystemMediaTransportControlsSession session,
             string reason,
-            TimeSpan delay)
+            TimeSpan delay,
+            RefreshParts parts = RefreshParts.Full)
         {
             CancellationTokenSource cts;
 
@@ -304,6 +311,10 @@ namespace ModernFlyouts.Core.Media.Control
                 {
                     pendingMetadataRefreshes.Add(stableSessionId);
                 }
+
+                // A later event cancels the pending refresh, so remember what the cancelled ones needed.
+                pendingRefreshParts.TryGetValue(stableSessionId, out var pendingParts);
+                pendingRefreshParts[stableSessionId] = pendingParts | parts;
             }
 
             _ = Task.Run(async () =>
@@ -313,15 +324,25 @@ namespace ModernFlyouts.Core.Media.Control
                     await Task.Delay(delay, cts.Token);
 
                     string effectiveReason = reason;
+                    RefreshParts effectiveParts;
                     lock (gate)
                     {
                         if (pendingMetadataRefreshes.Remove(stableSessionId))
                         {
                             effectiveReason = MetadataChangedReason;
                         }
+
+                        pendingRefreshParts.Remove(stableSessionId, out effectiveParts);
                     }
 
-                    await RefreshSessionAsync(stableSessionId, session, effectiveReason);
+                    if (effectiveReason == MetadataChangedReason || (effectiveParts & RefreshParts.Full) != 0)
+                    {
+                        await RefreshSessionAsync(stableSessionId, session, effectiveReason);
+                    }
+                    else
+                    {
+                        await RefreshSessionPartsAsync(stableSessionId, session, effectiveParts, effectiveReason);
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -376,6 +397,109 @@ namespace ModernFlyouts.Core.Media.Control
             {
                 MediaDiagnostics.Exception($"Session refresh failed ({reason}) for {stableSessionId}", ex);
             }
+        }
+
+        /// <summary>
+        /// Playback and timeline events (the frequent ones while playing) read only those parts and
+        /// keep the rest of the last snapshot. Every GSMTC getter returns new WinRT objects; skipping
+        /// the media properties (and their thumbnail reference) keeps fewer of them waiting for the
+        /// finalizer thread, where the runtime has crashed (see the 1.0.3 notes).
+        /// </summary>
+        private async Task RefreshSessionPartsAsync(
+            string stableSessionId,
+            GlobalSystemMediaTransportControlsSession session,
+            RefreshParts parts,
+            string reason)
+        {
+            if (session == null || string.IsNullOrWhiteSpace(stableSessionId))
+            {
+                return;
+            }
+
+            bool positionEnabled;
+            lock (gate)
+            {
+                if (!sessionsById.ContainsKey(stableSessionId))
+                {
+                    return;
+                }
+
+                playbackPositionEnabled.TryGetValue(stableSessionId, out positionEnabled);
+            }
+
+            if (!stateStore.TryGetSession(stableSessionId, out var previous) || previous == null)
+            {
+                await RefreshSessionAsync(stableSessionId, session, reason);
+                return;
+            }
+
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                var next = previous;
+
+                if ((parts & RefreshParts.Playback) != 0)
+                {
+                    var playback = session.GetPlaybackInfo();
+                    if (playback != null)
+                    {
+                        var controls = playback.Controls;
+                        positionEnabled = controls?.IsPlaybackPositionEnabled == true;
+                        lock (gate)
+                        {
+                            playbackPositionEnabled[stableSessionId] = positionEnabled;
+                        }
+
+                        var nativePlaybackRate = playback.PlaybackRate;
+                        next = next with
+                        {
+                            PlaybackStatus = MediaSessionSnapshot.MapPlaybackStatus(playback.PlaybackStatus),
+                            PlaybackType = MapPlaybackType(playback),
+                            CanPlay = controls?.IsPlayEnabled == true,
+                            CanPause = controls?.IsPauseEnabled == true,
+                            CanNext = controls?.IsNextEnabled == true,
+                            CanPrevious = controls?.IsPreviousEnabled == true,
+                            CanStop = controls?.IsStopEnabled == true,
+                            CanChangeShuffle = controls?.IsShuffleEnabled == true,
+                            CanChangeRepeat = controls?.IsRepeatEnabled == true,
+                            ShuffleActive = playback.IsShuffleActive,
+                            RepeatMode = MapRepeatMode(playback),
+                            PlaybackRate = nativePlaybackRate.HasValue && nativePlaybackRate.Value > 0 ? nativePlaybackRate.Value : 1.0
+                        };
+                    }
+                }
+
+                // The timeline is read with playback changes too: pausing must stop the position where
+                // the player reports it, and some players send no separate timeline event for that.
+                var timeline = session.GetTimelineProperties();
+                next = next with
+                {
+                    StartTime = timeline?.StartTime ?? TimeSpan.Zero,
+                    EndTime = timeline?.EndTime ?? TimeSpan.Zero,
+                    MinSeekTime = timeline?.MinSeekTime ?? timeline?.StartTime ?? TimeSpan.Zero,
+                    MaxSeekTime = timeline?.MaxSeekTime ?? timeline?.EndTime ?? TimeSpan.Zero,
+                    RawPosition = timeline?.Position ?? TimeSpan.Zero,
+                    LastTimelineSnapshotAtUtc = GetTimelineTimestamp(timeline, now)
+                };
+
+                next = next with { CanSeek = positionEnabled && timeline != null && next.EndTime > next.StartTime };
+
+                stateStore.UpsertSession(next);
+                MediaDiagnostics.Trace($"Session parts updated ({reason}, {parts}): {stableSessionId}, {next.PlaybackStatus}");
+            }
+            catch (Exception ex)
+            {
+                MediaDiagnostics.Exception($"Session parts refresh failed ({reason}) for {stableSessionId}", ex);
+            }
+        }
+
+        [Flags]
+        private enum RefreshParts
+        {
+            None = 0,
+            Timeline = 1,
+            Playback = 2,
+            Full = 4
         }
 
         private void ScheduleArtworkFollowUp(
@@ -470,6 +594,14 @@ namespace ModernFlyouts.Core.Media.Control
             }
 
             var controls = playback?.Controls;
+            if (playback != null)
+            {
+                lock (gate)
+                {
+                    playbackPositionEnabled[stableSessionId] = controls?.IsPlaybackPositionEnabled == true;
+                }
+            }
+
             var canSeek = controls?.IsPlaybackPositionEnabled == true &&
                 timeline != null &&
                 timeline.EndTime > timeline.StartTime;
@@ -718,6 +850,8 @@ namespace ModernFlyouts.Core.Media.Control
                 refreshDebounceTokens.Clear();
                 artworkStates.Clear();
                 pendingMetadataRefreshes.Clear();
+                pendingRefreshParts.Clear();
+                playbackPositionEnabled.Clear();
 
                 foreach (var session in sessionsById.Values)
                 {
