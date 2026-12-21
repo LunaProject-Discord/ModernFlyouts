@@ -60,6 +60,12 @@ namespace ModernFlyouts.WinUI
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern int RegisterApplicationRestart(string commandLine, int flags);
 
+        /// <summary>Crash dumps of the packaged app under its own local data folder (Windows 10 1709+).</summary>
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int WerRegisterAppLocalDump(string localAppDataRelativePath);
+
+        private const string CrashDumpFolder = "CrashDumps";
+
         public App()
         {
             // Before any UI is created, so every string and WinUI control uses the chosen language.
@@ -91,6 +97,21 @@ namespace ModernFlyouts.WinUI
             if (restartHr != 0)
             {
                 Log($"restart registration failed: 0x{restartHr:X8}");
+            }
+
+            // The machine-wide WER LocalDumps setting did not leave a dump of the 1.0.3 crash, so
+            // also ask WER to keep one in the package's own folder. Unpackaged (debug) runs fail here.
+            try
+            {
+                int dumpHr = WerRegisterAppLocalDump(CrashDumpFolder);
+                if (dumpHr != 0)
+                {
+                    Log($"local dump registration failed: 0x{dumpHr:X8}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"local dump registration failed: {ex.Message}");
             }
 
             // Core marshals media/brightness updates to the UI thread through this.

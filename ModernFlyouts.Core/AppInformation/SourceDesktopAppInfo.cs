@@ -32,56 +32,86 @@ namespace ModernFlyouts.Core.AppInformation
             ActivateWindow(hWnd);
         }
 
+        // Icon and name per executable (AUMID "app.exe"), so a player that comes back does not
+        // open its main module and extract the icon again.
+        private static readonly PlayerIconCache iconCache = new();
+
         public override async void FetchInfosAsync()
         {
-            Bitmap bitmap = new(16, 16);
-
             await Task.Run(() =>
             {
+                Process process = null;
                 try
                 {
                     if (Data.DataType == SourceAppInfoDataType.FromAppUserModelId)
                     {
-                        var processName = Data.AppUserModelId[..^4];
-                        var processes = Process.GetProcessesByName(processName);
-
-                        if (processes?.Length > 0)
+                        // Browsers run many processes with this name: keep the first, release the rest
+                        // right away instead of leaving them to the finalizer.
+                        var processes = Process.GetProcessesByName(Data.AppUserModelId[..^4]);
+                        for (int i = 0; i < processes.Length; i++)
                         {
-                            sourceProcess = processes[0];
+                            if (i == 0)
+                                process = processes[i];
+                            else
+                                processes[i].Dispose();
                         }
                     }
                     else if (Data.DataType == SourceAppInfoDataType.FromProcessId)
                     {
-                        sourceProcess = Process.GetProcessById((int)Data.ProcessId);
+                        process = Process.GetProcessById((int)Data.ProcessId);
                     }
                 }
                 catch { }
 
-                if (sourceProcess == null)
+                sourceProcess = process;
+                if (process == null)
                     return;
 
+                string cacheKey = Data.DataType == SourceAppInfoDataType.FromAppUserModelId ? Data.AppUserModelId : null;
+                if (cacheKey != null && iconCache.TryGet(cacheKey, out var cached))
+                {
+                    DisplayName = cached.DisplayName;
+                    LogoStream = cached.CreateStream();
+                    return;
+                }
+
+                string path = null;
                 try
                 {
-                    DisplayName = sourceProcess.MainModule.FileVersionInfo.FileDescription;
+                    // MainModule creates a ProcessModule each time it is read: read it once.
+                    using var module = process.MainModule;
+                    path = module?.FileName;
                 }
                 catch { }
 
+                if (!string.IsNullOrEmpty(path))
+                {
+                    try
+                    {
+                        DisplayName = FileVersionInfo.GetVersionInfo(path).FileDescription;
+                    }
+                    catch { }
+                }
+
+                MemoryStream memoryStream = new();
                 try
                 {
-                    var path = sourceProcess.MainModule.FileName;
-                    var ie = new IconExtractor(path);
-                    var icon = ie.GetIcon(0);
-                    bitmap = icon.ToBitmap();
-                }
-                catch { }
-
-                if (bitmap != null)
-                {
-                    MemoryStream memoryStream = new();
+                    using var icon = new IconExtractor(path).GetIcon(0);
+                    using var bitmap = icon.ToBitmap();
                     bitmap.Save(memoryStream, ImageFormat.Png);
-                    memoryStream.Seek(0, SeekOrigin.Begin);
+                }
+                catch
+                {
+                    memoryStream.SetLength(0);
+                    using Bitmap blank = new(16, 16);
+                    blank.Save(memoryStream, ImageFormat.Png);
+                }
+                memoryStream.Seek(0, SeekOrigin.Begin);
+                LogoStream = memoryStream;
 
-                    LogoStream = memoryStream;
+                if (cacheKey != null && !string.IsNullOrEmpty(path))
+                {
+                    iconCache.Store(cacheKey, DisplayName, memoryStream);
                 }
             });
 

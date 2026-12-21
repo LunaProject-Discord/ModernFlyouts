@@ -204,7 +204,7 @@
     <value>التبعيات</value>
   </data>
   <data name="About.FileABug" xml:space="preserve">
-    <value>.Github إذا وجدت أي أخطاء، يرجى فتح مشكلة جديدة في</value>
+    <value>إذا وجدت أي أخطاء، يرجى فتح مشكلة جديدة في Github.</value>
   </data>
   <data name="AudioFlyoutHelper.MaxVerticalSessionControlsCount" xml:space="preserve">
     <value>عدد الجلسات التي يجب إظهارها</value>
@@ -213,7 +213,7 @@
     <value>تغير موضع اختيار الوسائط الاخرى</value>
   </data>
   <data name="AudioFlyoutHelper.ShowGSMTCInVolumeFlyout" xml:space="preserve">
-    <value>.إظهار عناصر التحكم في نقل الوسائط العامة للنظام الملقب بعناصر التحكم في الوسائط في قائمة التخزين</value>
+    <value>إظهار عناصر التحكم في نقل الوسائط العامة للنظام الملقب بعناصر التحكم في الوسائط في قائمة التخزين</value>
   </data>
   <data name="AudioFlyoutHelper.ShowVolumeControlInGSMTCFlyout" xml:space="preserve">
     <value>إظهار التحكم في مستوى الصوت في عناصر تحكم نقل وسائط النظام العالمي التي تُظهر الوسائط الموجودة منبثقة</value>

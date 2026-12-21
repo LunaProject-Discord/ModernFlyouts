@@ -83,6 +83,9 @@ namespace ModernFlyouts.WinUI
         public FlyoutWindow(VolumeService volume)
         {
             InitializeComponent();
+            // Right-to-left languages mirror the flyout like the system's own (top bar, level rows);
+            // media timeline and transport controls stay left to right (see MediaPanel.xaml).
+            RootGrid.FlowDirection = Localization.FlowDirection;
             _volume = volume;
             _hwnd = WindowNative.GetWindowHandle(this);
 

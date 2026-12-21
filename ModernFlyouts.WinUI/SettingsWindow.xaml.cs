@@ -22,6 +22,9 @@ namespace ModernFlyouts.WinUI
         public SettingsWindow()
         {
             InitializeComponent();
+            // Right-to-left languages mirror the whole window (NavigationView, cards, title bar
+            // content); the caption buttons stay where the system puts them.
+            RootGrid.FlowDirection = Localization.FlowDirection;
 
             Title = Properties.Strings.SettingsItem;
             ExtendsContentIntoTitleBar = true;

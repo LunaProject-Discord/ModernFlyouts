@@ -20,6 +20,11 @@ namespace ModernFlyouts.Core.AppInformation
     {
         private static readonly PlayerIconCache playerIconCache = new();
 
+        // Unpackaged AUMIDs with no matching process (or no icon): scanning every process again on
+        // each track change only piles up Process objects, so wait a while before trying again.
+        private static readonly Dictionary<string, DateTimeOffset> recentFallbackMisses = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan FallbackRetryDelay = TimeSpan.FromMinutes(5);
+
         public SourceModernAppInfo(SourceAppInfoData data)
         {
             Data = data;
@@ -178,6 +183,12 @@ namespace ModernFlyouts.Core.AppInformation
                 return;
             }
 
+            if (IsRecentFallbackMiss(appUserModelId))
+            {
+                DisplayName = GetFallbackDisplayName(appUserModelId);
+                return;
+            }
+
             await Task.Run(() =>
             {
                 fallbackProcess?.Dispose();
@@ -186,15 +197,18 @@ namespace ModernFlyouts.Core.AppInformation
                 if (fallbackProcess == null)
                 {
                     DisplayName = GetFallbackDisplayName(appUserModelId);
+                    RememberFallbackMiss(appUserModelId);
                     return;
                 }
 
-                string executablePath = string.Empty;
+                string executablePath = GetMainModulePath(fallbackProcess);
 
                 try
                 {
-                    executablePath = fallbackProcess.MainModule.FileName;
-                    DisplayName = fallbackProcess.MainModule.FileVersionInfo.FileDescription;
+                    if (!string.IsNullOrEmpty(executablePath))
+                    {
+                        DisplayName = FileVersionInfo.GetVersionInfo(executablePath).FileDescription;
+                    }
                 }
                 catch { }
 
@@ -205,12 +219,53 @@ namespace ModernFlyouts.Core.AppInformation
 
                 if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
                 {
+                    RememberFallbackMiss(appUserModelId);
                     return;
                 }
 
                 LogoStream = CreateIconStreamFromExecutable(executablePath);
+                if (LogoStream == null)
+                {
+                    RememberFallbackMiss(appUserModelId);
+                    return;
+                }
+
                 playerIconCache.Store(appUserModelId, DisplayName, LogoStream);
             });
+        }
+
+        private static bool IsRecentFallbackMiss(string appUserModelId)
+        {
+            lock (recentFallbackMisses)
+            {
+                return recentFallbackMisses.TryGetValue(appUserModelId, out var at) &&
+                    DateTimeOffset.UtcNow - at < FallbackRetryDelay;
+            }
+        }
+
+        private static void RememberFallbackMiss(string appUserModelId)
+        {
+            lock (recentFallbackMisses)
+            {
+                recentFallbackMisses[appUserModelId] = DateTimeOffset.UtcNow;
+            }
+        }
+
+        /// <summary>
+        /// The executable path, reading MainModule once: each read creates a ProcessModule that
+        /// otherwise waits for the finalizer.
+        /// </summary>
+        private static string GetMainModulePath(Process process)
+        {
+            try
+            {
+                using var module = process.MainModule;
+                return module?.FileName ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
         }
 
         private bool TryApplyCachedPlayerIcon(string appUserModelId)
@@ -361,11 +416,16 @@ namespace ModernFlyouts.Core.AppInformation
 
             try
             {
-                string executablePath = process.MainModule?.FileName;
-                score = Math.Max(score, GetExactNameMatchScore(Path.GetFileNameWithoutExtension(executablePath), normalizedDisplayName, 85));
-                score = Math.Max(score, GetExactNameMatchScore(process.MainModule?.FileVersionInfo.FileDescription, normalizedDisplayName, 75));
-                score = Math.Max(score, GetExactNameMatchScore(process.MainModule?.FileVersionInfo.ProductName, normalizedDisplayName, 70));
-                score = Math.Max(score, GetExactNameMatchScore(process.MainModule?.FileVersionInfo.OriginalFilename, normalizedDisplayName, 65));
+                // Called for every running process: read MainModule and the version info once.
+                string executablePath = GetMainModulePath(process);
+                if (!string.IsNullOrEmpty(executablePath))
+                {
+                    score = Math.Max(score, GetExactNameMatchScore(Path.GetFileNameWithoutExtension(executablePath), normalizedDisplayName, 85));
+                    var version = FileVersionInfo.GetVersionInfo(executablePath);
+                    score = Math.Max(score, GetExactNameMatchScore(version.FileDescription, normalizedDisplayName, 75));
+                    score = Math.Max(score, GetExactNameMatchScore(version.ProductName, normalizedDisplayName, 70));
+                    score = Math.Max(score, GetExactNameMatchScore(version.OriginalFilename, normalizedDisplayName, 65));
+                }
             }
             catch { }
 
