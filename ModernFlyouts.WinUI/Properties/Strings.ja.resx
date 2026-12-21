@@ -40,7 +40,7 @@
     <value>アプリを安全に終了する</value>
   </data>
   <data name="GeneralSettings" xml:space="preserve">
-    <value>一般</value>
+    <value>全般</value>
   </data>
   <data name="LockKeysFlyoutHelper.InsertMode" xml:space="preserve">
     <value>挿入モード</value>
