@@ -33,7 +33,7 @@
 
             <!-- Notification area icon, with its style inside -->
             <toolkit:SettingsExpander Header="{x:Bind res:Strings.Settings_TrayIconEnabled}">
-                <toolkit:SettingsExpander.HeaderIcon><ImageIcon Source="ms-appx:///Assets/Logo.ico" /></toolkit:SettingsExpander.HeaderIcon>
+                <toolkit:SettingsExpander.HeaderIcon><ImageIcon FlowDirection="LeftToRight" Source="ms-appx:///Assets/Logo.ico" /></toolkit:SettingsExpander.HeaderIcon>
                 <ToggleSwitch OnContent="{x:Bind res:Strings.Settings_On}" OffContent="{x:Bind res:Strings.Settings_Off}" IsOn="{x:Bind S.TrayIconEnabled, Mode=TwoWay}" />
                 <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard Header="{x:Bind res:Strings.Settings_UseColoredTrayIcon}"

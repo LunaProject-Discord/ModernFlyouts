@@ -24,6 +24,14 @@ namespace ModernFlyouts.WinUI.Settings
         /// <summary>The language setting in effect (applied at startup; changes need a restart).</summary>
         public static string AppliedSetting { get; private set; } = string.Empty;
 
+        /// <summary>Arabic, Hebrew, Persian...: lay the windows out right to left.</summary>
+        public static bool IsRightToLeft => Current.TextInfo.IsRightToLeft;
+
+        /// <summary>The flow direction for the root of each window.</summary>
+        public static Microsoft.UI.Xaml.FlowDirection FlowDirection => IsRightToLeft
+            ? Microsoft.UI.Xaml.FlowDirection.RightToLeft
+            : Microsoft.UI.Xaml.FlowDirection.LeftToRight;
+
         public static void Apply()
         {
             AppliedSetting = AppSettings.Instance.Language;

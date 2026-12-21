@@ -28,7 +28,7 @@ namespace ModernFlyouts.WinUI.Interop
 
         public TrayMenu(string settingsText, string exitText)
         {
-            _root = new Grid();
+            _root = new Grid { FlowDirection = Localization.FlowDirection };
             _window = new Window { Content = _root, Title = "ModernFlyouts tray menu" };
             _hwnd = WindowNative.GetWindowHandle(_window);
 

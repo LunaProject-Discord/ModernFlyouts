@@ -14,7 +14,7 @@
             <!-- App, version and description -->
             <toolkit:SettingsExpander x:Name="AppCard" Header="ModernFlyouts" IsExpanded="True" Margin="0,8,0,0">
                 <toolkit:SettingsExpander.HeaderIcon>
-                    <ImageIcon Source="ms-appx:///Assets/Logo.ico" />
+                    <ImageIcon FlowDirection="LeftToRight" Source="ms-appx:///Assets/Logo.ico" />
                 </toolkit:SettingsExpander.HeaderIcon>
                 <toolkit:SettingsExpander.Items>
                     <!--
@@ -22,8 +22,14 @@
                         Windows Community Toolkit Gallery sample and TouchKeyboard, so it sits
                         vertically centered like the other items.
                     -->
-                    <toolkit:SettingsCard Header="{x:Bind res:Strings.About_AppDescription}"
-                                          Description="Personal combined build (WinUI 3): based on the usoppii fork (ModernFlyouts 0.10 line) with the enhanced media backend from GlobalFlyouts (Astear17, Kinfani)." />
+                    <toolkit:SettingsCard Header="{x:Bind res:Strings.About_AppDescription}">
+                        <!-- English in every language: read it left to right so the closing
+                             punctuation stays at the end in right-to-left layouts -->
+                        <toolkit:SettingsCard.Description>
+                            <TextBlock TextWrapping="Wrap" TextReadingOrder="DetectFromContent"
+                                       Text="Personal combined build (WinUI 3): based on the usoppii fork (ModernFlyouts 0.10 line) with the enhanced media backend from GlobalFlyouts (Astear17, Kinfani)." />
+                        </toolkit:SettingsCard.Description>
+                    </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>
 
