@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,8 +29,6 @@ namespace ModernFlyouts.WinUI
         private static readonly TimeSpan FallbackVolumeChangeGrace = TimeSpan.FromMilliseconds(300);
         private static readonly TimeSpan ShellTriggerWindow = TimeSpan.FromMilliseconds(1000);
 
-        private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "ModernFlyouts.WinUI.log");
-
         private VolumeService? _volume;
         private FlyoutWindow? _flyout;
         private SettingsWindow? _settingsWindow;
@@ -60,6 +57,9 @@ namespace ModernFlyouts.WinUI
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern int RegisterApplicationRestart(string commandLine, int flags);
 
+        [DllImport("kernel32.dll")]
+        private static extern int UnregisterApplicationRestart();
+
         /// <summary>Crash dumps of the packaged app under its own local data folder (Windows 10 1709+).</summary>
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern int WerRegisterAppLocalDump(string localAppDataRelativePath);
@@ -81,18 +81,33 @@ namespace ModernFlyouts.WinUI
         {
             // Single instance: a second launch asks the running instance to open its settings.
             var mainInstance = AppInstance.FindOrRegisterForKey(InstanceKey);
+            string[] commandLine = Environment.GetCommandLineArgs();
+            bool restartedByWindows = Array.IndexOf(commandLine, RestartedAfterCrashArg) > 0;
+            bool restartedByWatchdog = Array.IndexOf(commandLine, Watchdog.RestartedArg) > 0;
             if (!mainInstance.IsCurrent)
             {
+                // Windows and the watchdog both restart a crashed app; the slower one just leaves.
+                if (restartedByWindows || restartedByWatchdog)
+                {
+                    Log("already restarted, exiting");
+                    Exit();
+                    return;
+                }
+
                 await mainInstance.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs());
                 Exit();
                 return;
             }
 
-            bool restartedAfterCrash = Array.IndexOf(Environment.GetCommandLineArgs(), RestartedAfterCrashArg) > 0;
-            Log(restartedAfterCrash ? "launch (restarted after a crash)" : "launch");
+            Log(restartedByWatchdog ? "launch (restarted after a crash by the watchdog)"
+                : restartedByWindows ? "launch (restarted after a crash by Windows)"
+                : "launch");
 
-            // If the process crashes after running for at least 60 s, Windows Error Reporting
-            // starts it again, so the flyouts don't silently disappear until the next sign-in.
+            // Restarts the app after a crash, so the flyouts don't silently disappear until the
+            // next sign-in. Windows Error Reporting (below) does too, but not every time.
+            Watchdog.Start();
+
+            // Only works when the process ran for at least 60 s.
             int restartHr = RegisterApplicationRestart(RestartedAfterCrashArg, RESTART_NO_REBOOT);
             if (restartHr != 0)
             {
@@ -219,14 +234,22 @@ namespace ModernFlyouts.WinUI
                 _settingsWindow!.SelectPage(Environment.GetCommandLineArgs()[pageArg + 1]);
             }
 
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-crash") > 0)
+            // Crashes after 65 s (Windows only restarts apps that ran for 60 s or more), or after the
+            // seconds in the variable, which restarted processes inherit and so crash as well.
+            bool demoCrash = int.TryParse(Environment.GetEnvironmentVariable("MODERNFLYOUTS_DEMO_CRASH"), out int crashSeconds);
+            if (demoCrash || Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-crash") > 0)
             {
-                // Crashes after 65 s (Windows only restarts apps that ran for 60 s or more).
                 new Thread(() =>
                 {
-                    Thread.Sleep(TimeSpan.FromSeconds(65));
+                    Thread.Sleep(TimeSpan.FromSeconds(demoCrash ? crashSeconds : 65));
                     throw new InvalidOperationException("--demo-crash");
                 }) { IsBackground = true }.Start();
+            }
+
+            // Same as the restart button for a new language.
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-restart") > 0)
+            {
+                UiDispatcher.Post(RestartApp);
             }
 
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-desktop") > 0)
@@ -309,11 +332,9 @@ namespace ModernFlyouts.WinUI
             Log("exit");
             ReleaseResources();
 
-            Exit();
-
-            // Exit() only closes the XAML side; background work (media/audio callbacks, timers)
-            // can keep the process alive with no UI. Make sure it ends.
-            System.Threading.Tasks.Task.Delay(1500).ContinueWith(_ => Environment.Exit(0));
+            // Not Application.Exit(): WinUI crashes (0xC000027B) while it closes the tray menu this
+            // was called from, and background work could keep the process alive with no UI.
+            Environment.Exit(0);
         }
 
         /// <summary>Restarts the app (e.g. to apply a new language) and reopens the settings.</summary>
@@ -342,6 +363,10 @@ namespace ModernFlyouts.WinUI
         /// <summary>Tray icon, hooks and pending settings, before the process goes away.</summary>
         private void ReleaseResources()
         {
+            // From here on a crash is no reason to start the app again.
+            Watchdog.Stop();
+            UnregisterApplicationRestart();
+
             _trayIcon?.Dispose();
             _shellHook?.Dispose();
             _keyboardHook = null;
@@ -573,15 +598,6 @@ namespace ModernFlyouts.WinUI
             }
         }
 
-        internal static void Log(string message)
-        {
-            try
-            {
-                File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
-            }
-            catch
-            {
-            }
-        }
+        internal static void Log(string message) => AppLog.Write(message);
     }
 }
